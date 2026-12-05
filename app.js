@@ -26,13 +26,12 @@ const sum = a => a.reduce((s, x) => s + (+x || 0), 0);
 /* ---------------- stare ---------------- */
 const DEFAULT = () => ({
   v: 1,
-  settings: { theme: 'auto', name: '', allowance: { amount: 2500, day: 5 }, pluxee: { amount: 800, day: 1 } },
+  settings: { theme: 'auto', name: '', ignoreFrom: [], pluxee: { amount: 800, day: 1 } },
   jars: [
     { id: 'chelt', name: 'Cheltuieli saptamanale', weekly: 300, goal: 0, color: 'var(--j1)', kind: 'flex' },
     { id: 'invest', name: 'Investitii', weekly: 250, goal: 0, color: 'var(--j2)', kind: 'flex' },
     { id: 'urgenta', name: 'Fond de urgenta', weekly: 150, goal: 10000, color: 'var(--j3)', kind: 'flex' },
     { id: 'mari', name: 'Lucruri mari & calatorii', weekly: 100, goal: 0, color: 'var(--j4)', kind: 'flex' },
-    { id: 'chirie', name: 'Chirie & facturi', weekly: 0, goal: 0, color: 'var(--j5)', kind: 'fixed' },
     { id: 'pluxee', name: 'Pluxee (supermarket)', weekly: 0, goal: 0, color: 'var(--j1)', kind: 'fixed' },
   ],
   students: [], series: [], sessions: [], incomes: [], expenses: [], moves: [], apSeen: [],
@@ -42,9 +41,20 @@ function load() {
   try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.v) return migrate(Object.assign(DEFAULT(), s)); } catch (e) { }
   return DEFAULT();
 }
+// numele parintilor (doar pe telefon): banii de la ei nu apar in aplicatie
+var PARENTS_EXTRA; // setat de migrate(), care ruleaza la load()
+function isParent(who) { return !!who && (PARENTS_EXTRA || []).some(n => n && who.toUpperCase().includes(n.toUpperCase())); }
+// chiria platita cash din banii de la tata (retrageri ATM)
+function isParentSpend(e) { return /^Chirie \(cash\)$|^Retragere numerar$/.test(e.merchant || ''); }
 function migrate(s) {
   s.settings.pluxee ||= { amount: 800, day: 1 };
   s.apSeen ||= [];
+  s.settings.ignoreFrom ||= s.settings.allowanceFrom ? [s.settings.allowanceFrom] : [];
+  PARENTS_EXTRA = s.settings.ignoreFrom;
+  delete s.settings.allowance; delete s.settings.allowanceFrom;
+  s.jars = s.jars.filter(j => j.id !== 'chirie');
+  s.incomes = s.incomes.filter(i => i.source !== 'alocatie' && !isParent(i.note));
+  s.expenses = s.expenses.filter(e => !isParentSpend(e)).map(e => e.jar === 'chirie' ? { ...e, jar: null } : e);
   if (!s.jars.some(j => j.id === 'pluxee')) s.jars.push({ id: 'pluxee', name: 'Pluxee (supermarket)', weekly: 0, goal: 0, color: 'var(--j1)', kind: 'fixed' });
   for (const e of s.expenses) if (e.method === 'pluxee' && !e.history && !e.jar) e.jar = 'pluxee';
   return s;
@@ -188,7 +198,6 @@ function renderHome() {
   const upcoming = S.sessions.filter(s => s.date >= t && s.status === 'planned').sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).slice(0, 3);
   const chelt = jarById('chelt');
   const spentWeek = sum(S.expenses.filter(e => e.jar === 'chelt' && e.date >= f.ws && e.date <= f.we).map(e => e.amount));
-  const allowDue = S.settings.allowance.amount > 0 && +t.slice(8) >= S.settings.allowance.day && !S.incomes.some(i => i.source === 'alocatie' && monthKey(i.date) === f.m);
   const plxDue = S.settings.pluxee.amount > 0 && +t.slice(8) >= S.settings.pluxee.day && !S.incomes.some(i => i.source === 'pluxee' && monthKey(i.date) === f.m);
   const hour = new Date().getHours();
   view().innerHTML = `
@@ -203,7 +212,6 @@ function renderHome() {
       <div class="legend"><span><i style="background:var(--primary)"></i>Incasat ${lei(earn)}</span><span><i style="background:color-mix(in srgb,var(--primary) 35%,transparent)"></i>Planificat ${lei(plan)}</span><span>Tinta ${lei(need)}</span></div>
     </section>
     ${homeScope === 'sapt' && sm.cls === 'good' && sw.cls !== 'good' ? `<p class="note" style="margin:-4px 4px 12px">Pe luna insa esti in grafic: ${esc(sm.msg.toLowerCase())}</p>` : ''}
-    ${allowDue ? `<div class="card flat row"><div class="grow"><b>A intrat alocatia?</b><div class="small muted">${lei(S.settings.allowance.amount)} de la tata, pentru chirie si facturi</div></div><button class="btn soft" style="width:auto" id="allow">Da, adauga</button></div>` : ''}
     ${plxDue ? `<div class="card flat row"><div class="grow"><b>Au intrat banii pe Pluxee?</b><div class="small muted">cam ${lei(S.settings.pluxee.amount)}, pentru supermarket</div></div><button class="btn soft" style="width:auto" id="plx">Da, adauga</button></div>` : ''}
     <div class="card row">
       <div class="grow"><div class="small muted">Poti cheltui saptamana asta</div><div class="num" style="font-size:28px;font-weight:700">${lei(Math.max(0, jarBalance('chelt')))}</div>
@@ -212,8 +220,8 @@ function renderHome() {
     <h2>Borcane</h2>
     <div class="jars">${S.jars.map(j => {
     const bal = jarBalance(j.id), wk = allocatedInWeek(j.id, f.ws);
-    const pct = j.goal ? bal / j.goal : j.weekly ? wk / j.weekly : Math.min(1, bal / ((j.id === 'pluxee' ? S.settings.pluxee.amount : S.settings.allowance.amount) || 1));
-    const sub = j.goal ? `din ${lei(j.goal)}` : j.weekly ? `saptamana asta ${lei(wk)} / ${lei(j.weekly)}` : j.id === 'pluxee' ? 'de pe cardul Pluxee' : 'din alocatie';
+    const pct = j.goal ? bal / j.goal : j.weekly ? wk / j.weekly : Math.min(1, bal / (S.settings.pluxee.amount || 1));
+    const sub = j.goal ? `din ${lei(j.goal)}` : j.weekly ? `saptamana asta ${lei(wk)} / ${lei(j.weekly)}` : 'de pe cardul Pluxee';
     return `<button class="jar" data-jar="${j.id}">${jarSVG(j.color, pct, j.id)}<div class="name">${esc(j.name)}</div><div class="val">${lei(bal)}</div><div class="goal">${sub}</div></button>`;
   }).join('')}
       ${unallocated() > 0.5 ? `<button class="jar unalloc" data-jar="liber"><div class="grow"><div class="name">Liber, neimpartit</div><div class="val">${lei(unallocated())}</div><div class="goal">A intrat peste tintele saptamanii. Apasa ca sa-l muti intr-un borcan.</div></div></button>` : ''}
@@ -223,7 +231,6 @@ function renderHome() {
     <button class="fab" id="fab" aria-label="Adauga">${icon.plus}</button>`;
   $('#scope').onclick = e => { const b = e.target.closest('button'); if (b) { homeScope = b.dataset.s; render(); } };
   const px = $('#plx'); if (px) px.onclick = () => pluxeeSheet();
-  const a = $('#allow'); if (a) a.onclick = () => { S.incomes.push({ id: uid(), date: today(), amount: S.settings.allowance.amount, source: 'alocatie', alloc: { chirie: S.settings.allowance.amount } }); render(); toast('Alocatia a intrat in borcanul Chirie & facturi'); };
   view().querySelectorAll('[data-jar]').forEach(b => b.onclick = () => jarSheet(b.dataset.jar));
   bindSessionItems();
   $('#fab').onclick = quickAdd;
@@ -343,7 +350,7 @@ function incomeSheet() {
   openSheet(`<h3>Alt venit</h3>
     <input class="in bigamount" id="am" type="number" inputmode="decimal" placeholder="0">
     <label class="f">De la / pentru ce</label><input class="in" id="nt" placeholder="ex. cadou, sedinta cash">
-    <label class="f">Unde merge</label><div class="chips" id="dst"><button class="chip on" data-d="auto">Imparte in borcane</button><button class="chip" data-d="alocatie">Alocatie (chirie)</button><button class="chip" data-d="pluxee">Pluxee</button></div>
+    <label class="f">Unde merge</label><div class="chips" id="dst"><button class="chip on" data-d="auto">Imparte in borcane</button><button class="chip" data-d="pluxee">Pluxee</button></div>
     <label class="f">Data</label><input class="in" type="date" id="dt" value="${today()}">
     <div class="actions"><button class="btn" id="ok">Adauga</button></div>`, s => {
     let dst = 'auto'; s.querySelector('#dst').onclick = e => { const b = e.target.closest('.chip'); if (!b) return; dst = b.dataset.d; s.querySelectorAll('#dst .chip').forEach(c => c.classList.toggle('on', c === b)); };
@@ -351,7 +358,7 @@ function incomeSheet() {
     s.querySelector('#ok').onclick = () => {
       const amount = +s.querySelector('#am').value; if (!(amount > 0)) return; const date = s.querySelector('#dt').value;
       const inc = { id: uid(), date, amount, note: s.querySelector('#nt').value, source: dst === 'auto' ? 'alt' : dst };
-      inc.alloc = dst === 'alocatie' ? { chirie: amount } : dst === 'pluxee' ? { pluxee: amount } : allocate(amount, date);
+      inc.alloc = dst === 'pluxee' ? { pluxee: amount } : allocate(amount, date);
       S.incomes.push(inc); closeSheet(); render(); toast(`+${lei(amount)}`);
     };
   });
@@ -371,7 +378,7 @@ function expenseSheet(e) {
     <div class="actions"><button class="btn" id="ok">${isNew ? 'Adauga' : 'Salveaza'}</button>${isNew ? '' : '<button class="btn danger" id="del">Sterge</button>'}</div>`, s => {
     let cat = e.cat, method = e.method;
     const mr = s.querySelector('#mr'), jar = s.querySelector('#jar');
-    s.querySelector('#cat').onclick = ev => { const b = ev.target.closest('.chip'); if (!b) return; cat = b.dataset.c; s.querySelectorAll('#cat .chip').forEach(c => c.classList.toggle('on', c === b)); if (cat === 'distractie' && isNew) jar.value = 'mari'; if (cat === 'locuinta' && isNew) jar.value = 'chirie'; };
+    s.querySelector('#cat').onclick = ev => { const b = ev.target.closest('.chip'); if (!b) return; cat = b.dataset.c; s.querySelectorAll('#cat .chip').forEach(c => c.classList.toggle('on', c === b)); if (cat === 'distractie' && isNew) jar.value = 'mari'; };
     s.querySelector('#pm').onclick = ev => { const b = ev.target.closest('.chip'); if (!b) return; method = b.dataset.m; s.querySelectorAll('#pm .chip').forEach(c => c.classList.toggle('on', c === b)); if (method === 'pluxee') { jar.value = 'pluxee'; cat = 'supermarket'; s.querySelectorAll('#cat .chip').forEach(x => x.classList.toggle('on', x.dataset.c === cat)); } };
     mr.onchange = () => { if (!isNew) return; const c = categorize(mr.value); if (c) { cat = c; s.querySelectorAll('#cat .chip').forEach(x => x.classList.toggle('on', x.dataset.c === c)); } };
     if (isNew) setTimeout(() => s.querySelector('#am').focus(), 250);
@@ -474,16 +481,11 @@ function renderSettings() {
     <h2>Borcane</h2>
     <p class="note" style="margin:-4px 4px 10px">Banii din sedinte umplu borcanele in ordinea de mai jos, pana la tinta saptamanii. Ce ramane peste merge la "liber".</p>
     <div class="list">${S.jars.map((j, i) => `<div class="item"><div class="dot" style="background:${j.color}">${i + 1}</div>
-      <div class="grow"><div style="font-weight:600">${esc(j.name)}</div><div class="small muted">${j.kind === 'fixed' ? (j.id === 'pluxee' ? 'se umple de pe cardul Pluxee' : 'se umple din alocatie') : `${lei(j.weekly)} / saptamana${j.goal ? ` · pana la ${lei(j.goal)}` : ''}`}</div></div>
+      <div class="grow"><div style="font-weight:600">${esc(j.name)}</div><div class="small muted">${j.kind === 'fixed' ? 'se umple de pe cardul Pluxee' : `${lei(j.weekly)} / saptamana${j.goal ? ` · pana la ${lei(j.goal)}` : ''}`}</div></div>
       ${j.kind !== 'fixed' ? `<button class="iconbtn" data-up="${j.id}" aria-label="Mai sus" ${i === 0 ? 'disabled style="opacity:.3"' : ''}><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>` : ''}
       <button class="iconbtn" data-ej="${j.id}" aria-label="Editeaza"><svg viewBox="0 0 24 24"><path d="M5 19h4L19 9l-4-4L5 15z"/></svg></button></div>`).join('')}
       <button class="item" id="addjar" style="color:var(--primary);font-weight:600">+ Borcan nou</button></div>
     <div class="card flat small muted">Tinta pe saptamana: <b class="num" style="color:var(--text)">${lei(weeklyNeed())}</b> · pe luna cam <b class="num" style="color:var(--text)">${lei(weeklyNeed() * 30.4 / 7)}</b></div>
-
-    <h2>Alocatia de la tata</h2>
-    <div class="card"><div class="two"><div><label class="f" style="margin-top:0">Suma pe luna</label><input class="in" id="alA" type="number" value="${S.settings.allowance.amount}"></div>
-      <div><label class="f" style="margin-top:0">Vine in ziua</label><input class="in" id="alD" type="number" value="${S.settings.allowance.day}"></div></div>
-      <p class="note">Merge direct in borcanul Chirie & facturi si nu se numara la "esti in grafic", care urmareste doar banii castigati de tine.</p></div>
 
     <h2>Pluxee</h2>
     <div class="card"><div class="two"><div><label class="f" style="margin-top:0">Suma pe luna</label><input class="in" id="pxA" type="number" value="${S.settings.pluxee.amount}"></div>
@@ -499,6 +501,10 @@ function renderSettings() {
     <div class="card"><p class="note" style="margin-top:0">O data pe luna, descarca extrasul PDF din BT Pay si incarca-l aici. Intra cheltuielile pe care nu le-a prins Apple Pay, iar dublurile sunt sarite.</p>
       <input type="file" id="pdf" accept="application/pdf" multiple style="display:none"><button class="btn soft" id="pdfb">Alege extras PDF</button></div>
 
+    <h2>Bani de la parinti</h2>
+    <div class="card"><p class="note" style="margin-top:0">Nu apar in aplicatie. La importul extrasului, transferurile de la numele de mai jos (cum apar in extras) sunt sarite, la fel si retragerile de numerar pentru chirie.</p>
+      <input class="in" id="ign" value="${esc((S.settings.ignoreFrom || []).join(', '))}" placeholder="ex. POPESCU ION, POPESCU MARIA"></div>
+
     <h2>Aspect</h2>
     <div class="seg" id="theme">${[['auto', 'Automat'], ['light', 'Luminos'], ['dark', 'Intunecat']].map(([k, n]) => `<button data-t="${k}" class="${S.settings.theme === k ? 'on' : ''}">${n}</button>`).join('')}</div>
     <label class="f">Cum sa-ti spun</label><input class="in" id="nm" value="${esc(S.settings.name)}" placeholder="Numele tau">
@@ -512,14 +518,13 @@ function renderSettings() {
   view().querySelectorAll('[data-up]').forEach(b => b.onclick = () => { const i = S.jars.findIndex(j => j.id === b.dataset.up); if (i > 0) { [S.jars[i - 1], S.jars[i]] = [S.jars[i], S.jars[i - 1]]; render(); } });
   view().querySelectorAll('[data-ej]').forEach(b => b.onclick = () => jarEdit(jarById(b.dataset.ej)));
   $('#addjar').onclick = () => jarEdit();
-  $('#alA').onchange = e => { S.settings.allowance.amount = +e.target.value || 0; save(); };
-  $('#alD').onchange = e => { S.settings.allowance.day = Math.min(28, Math.max(1, +e.target.value || 1)); save(); };
   $('#theme').onclick = e => { const b = e.target.closest('button'); if (b) { S.settings.theme = b.dataset.t; render(); } };
   $('#nm').onchange = e => { S.settings.name = e.target.value.trim(); save(); };
   $('#exp').onclick = exportBackup;
   $('#imp').onclick = () => $('#impf').click();
   $('#impf').onchange = e => importBackup(e.target.files[0]);
   $('#reset').onclick = () => { if (confirm('Sigur stergi toate datele? Nu se pot recupera fara backup.')) { S = DEFAULT(); render(); } };
+  $('#ign').onchange = e => { S.settings.ignoreFrom = e.target.value.split(',').map(x => x.trim()).filter(Boolean); PARENTS_EXTRA = S.settings.ignoreFrom; save(); };
   $('#pxA').onchange = e => { S.settings.pluxee.amount = +e.target.value || 0; save(); };
   $('#pxD').onchange = e => { S.settings.pluxee.day = Math.min(28, Math.max(1, +e.target.value || 1)); save(); };
   $('#apb').onclick = () => $('#apf').click();
@@ -565,17 +570,19 @@ async function importBackup(file) {
 }
 /* fisier de pornire (elevi + istoric), generat din extrase; istoricul nu se imparte in borcane */
 function mergeStart(d) {
-  if (d.settings && d.settings.allowanceFrom) S.settings.allowanceFrom = d.settings.allowanceFrom;
+  if (d.settings && d.settings.ignoreFrom) { S.settings.ignoreFrom = [...new Set([...(S.settings.ignoreFrom || []), ...d.settings.ignoreFrom])]; PARENTS_EXTRA = S.settings.ignoreFrom; }
+  S.incomes = S.incomes.filter(i => i.source !== 'alocatie' && !isParent(i.note));
+  S.expenses = S.expenses.filter(e => !isParentSpend(e));
   for (const st of d.students || []) if (!S.students.some(x => x.name === st.name)) S.students.push({ ...st, id: st.id || uid() });
   const has = new Set([...S.incomes, ...S.expenses].map(x => x.hash).filter(Boolean));
   const ws = weekStart(today());
-  for (const i of (d.incomes || []).sort((a, b) => a.date.localeCompare(b.date))) if (!has.has(i.hash)) {
+  for (const i of (d.incomes || []).sort((a, b) => a.date.localeCompare(b.date))) if (!has.has(i.hash) && i.source !== 'alocatie' && !isParent(i.note)) {
     const rec = { ...i, id: uid(), alloc: {}, history: true };
     // ce a intrat saptamana asta umple deja borcanele
-    if (i.date >= ws) rec.alloc = i.source === 'alocatie' ? { chirie: i.amount } : i.source === 'sedinta' ? allocate(i.amount, i.date) : {};
+    if (i.date >= ws) rec.alloc = i.source === 'sedinta' ? allocate(i.amount, i.date) : {};
     S.incomes.push(rec);
   }
-  for (const e of d.expenses || []) if (!has.has(e.hash)) S.expenses.push({ ...e, id: uid(), jar: null, history: true });
+  for (const e of d.expenses || []) if (!has.has(e.hash) && !isParentSpend(e)) S.expenses.push({ ...e, id: uid(), jar: null, history: true });
   for (const s of d.sessions || []) S.sessions.push({ ...s, id: uid() });
 }
 async function runImport(files) {
@@ -588,13 +595,15 @@ async function runImport(files) {
       for (const t of r.expenses) {
         const isDup = S.expenses.some(e => e.hash === t.hash || (e.source === 'import' && e.date === t.date && Math.abs(e.amount - t.amount) < 0.01)) ||
           S.expenses.some(e => e.source === 'applepay' && !e.matched && Math.abs(e.amount - t.amount) < 0.01 && Math.abs(parse(e.date) - parse(t.date)) <= 4 * 864e5 && (e.matched = true));
+        if (isParentSpend(t)) continue;
         if (isDup) { dup++; continue; }
         S.expenses.push({ ...t, id: uid(), source: 'import', jar: t.date >= weekStart(today()) ? 'chelt' : null }); added++;
       }
       for (const i of r.incomes) {
+        if (isParent(i.who)) continue;
         const W = i.who.toUpperCase();
         i.st = S.students.find(x => (x.aliases || []).concat(x.name).some(a => a && a.length > 2 && W.includes(a.toUpperCase())));
-        i.kind = i.st || /pregatire|meditatii/i.test(i.who) ? 'pregatiri' : (S.settings.allowanceFrom && W.includes(S.settings.allowanceFrom.toUpperCase()) ? 'alocatie' : 'alt');
+        i.kind = i.st || /pregatire|meditatii/i.test(i.who) ? 'pregatiri' : 'alt';
         inc.push(i);
       }
     }
@@ -609,8 +618,8 @@ async function runImport(files) {
       const b = s.querySelector('#addinc'); if (b) b.onclick = () => {
         s.querySelectorAll('input[data-k]:checked').forEach(c => { const i = newInc[+c.dataset.k];
           const st = i.st;
-          const rec = { id: uid(), date: i.date, amount: i.amount, hash: i.hash, note: i.who, source: i.kind === 'alocatie' ? 'alocatie' : i.kind === 'pregatiri' ? 'sedinta' : 'alt', studentId: st ? st.id : undefined };
-          rec.alloc = rec.source === 'alocatie' ? { chirie: i.amount } : allocate(i.amount, i.date); S.incomes.push(rec); });
+          const rec = { id: uid(), date: i.date, amount: i.amount, hash: i.hash, note: i.who, source: i.kind === 'pregatiri' ? 'sedinta' : 'alt', studentId: st ? st.id : undefined };
+          rec.alloc = allocate(i.amount, i.date); S.incomes.push(rec); });
         closeSheet(); render(); toast('Venituri adaugate');
       };
     });
