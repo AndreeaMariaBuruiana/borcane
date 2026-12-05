@@ -26,20 +26,28 @@ const sum = a => a.reduce((s, x) => s + (+x || 0), 0);
 /* ---------------- stare ---------------- */
 const DEFAULT = () => ({
   v: 1,
-  settings: { theme: 'auto', name: '', allowance: { amount: 2500, day: 5 } },
+  settings: { theme: 'auto', name: '', allowance: { amount: 2500, day: 5 }, pluxee: { amount: 800, day: 1 } },
   jars: [
     { id: 'chelt', name: 'Cheltuieli saptamanale', weekly: 300, goal: 0, color: 'var(--j1)', kind: 'flex' },
     { id: 'invest', name: 'Investitii', weekly: 250, goal: 0, color: 'var(--j2)', kind: 'flex' },
     { id: 'urgenta', name: 'Fond de urgenta', weekly: 150, goal: 10000, color: 'var(--j3)', kind: 'flex' },
     { id: 'mari', name: 'Lucruri mari & calatorii', weekly: 100, goal: 0, color: 'var(--j4)', kind: 'flex' },
     { id: 'chirie', name: 'Chirie & facturi', weekly: 0, goal: 0, color: 'var(--j5)', kind: 'fixed' },
+    { id: 'pluxee', name: 'Pluxee (supermarket)', weekly: 0, goal: 0, color: 'var(--j1)', kind: 'fixed' },
   ],
-  students: [], series: [], sessions: [], incomes: [], expenses: [], moves: [],
+  students: [], series: [], sessions: [], incomes: [], expenses: [], moves: [], apSeen: [],
 });
 let S = load();
 function load() {
-  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.v) return Object.assign(DEFAULT(), s); } catch (e) { }
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.v) return migrate(Object.assign(DEFAULT(), s)); } catch (e) { }
   return DEFAULT();
+}
+function migrate(s) {
+  s.settings.pluxee ||= { amount: 800, day: 1 };
+  s.apSeen ||= [];
+  if (!s.jars.some(j => j.id === 'pluxee')) s.jars.push({ id: 'pluxee', name: 'Pluxee (supermarket)', weekly: 0, goal: 0, color: 'var(--j1)', kind: 'fixed' });
+  for (const e of s.expenses) if (e.method === 'pluxee' && !e.history && !e.jar) e.jar = 'pluxee';
+  return s;
 }
 function save() { localStorage.setItem(KEY, JSON.stringify(S)); }
 
@@ -181,6 +189,7 @@ function renderHome() {
   const chelt = jarById('chelt');
   const spentWeek = sum(S.expenses.filter(e => e.jar === 'chelt' && e.date >= f.ws && e.date <= f.we).map(e => e.amount));
   const allowDue = S.settings.allowance.amount > 0 && +t.slice(8) >= S.settings.allowance.day && !S.incomes.some(i => i.source === 'alocatie' && monthKey(i.date) === f.m);
+  const plxDue = S.settings.pluxee.amount > 0 && +t.slice(8) >= S.settings.pluxee.day && !S.incomes.some(i => i.source === 'pluxee' && monthKey(i.date) === f.m);
   const hour = new Date().getHours();
   view().innerHTML = `
     <h1>${hour < 12 ? 'Buna dimineata' : hour < 18 ? 'Buna' : 'Buna seara'}${S.settings.name ? ', ' + esc(S.settings.name) : ''}</h1>
@@ -195,6 +204,7 @@ function renderHome() {
     </section>
     ${homeScope === 'sapt' && sm.cls === 'good' && sw.cls !== 'good' ? `<p class="note" style="margin:-4px 4px 12px">Pe luna insa esti in grafic: ${esc(sm.msg.toLowerCase())}</p>` : ''}
     ${allowDue ? `<div class="card flat row"><div class="grow"><b>A intrat alocatia?</b><div class="small muted">${lei(S.settings.allowance.amount)} de la tata, pentru chirie si facturi</div></div><button class="btn soft" style="width:auto" id="allow">Da, adauga</button></div>` : ''}
+    ${plxDue ? `<div class="card flat row"><div class="grow"><b>Au intrat banii pe Pluxee?</b><div class="small muted">cam ${lei(S.settings.pluxee.amount)}, pentru supermarket</div></div><button class="btn soft" style="width:auto" id="plx">Da, adauga</button></div>` : ''}
     <div class="card row">
       <div class="grow"><div class="small muted">Poti cheltui saptamana asta</div><div class="num" style="font-size:28px;font-weight:700">${lei(Math.max(0, jarBalance('chelt')))}</div>
       <div class="small muted">Ai cheltuit ${lei(spentWeek)} din borcanul de cheltuieli${chelt ? ` · tinta ${lei(chelt.weekly)}/sapt` : ''}</div></div>
@@ -202,8 +212,8 @@ function renderHome() {
     <h2>Borcane</h2>
     <div class="jars">${S.jars.map(j => {
     const bal = jarBalance(j.id), wk = allocatedInWeek(j.id, f.ws);
-    const pct = j.goal ? bal / j.goal : j.weekly ? wk / j.weekly : Math.min(1, bal / 2500);
-    const sub = j.goal ? `din ${lei(j.goal)}` : j.weekly ? `saptamana asta ${lei(wk)} / ${lei(j.weekly)}` : 'din alocatie';
+    const pct = j.goal ? bal / j.goal : j.weekly ? wk / j.weekly : Math.min(1, bal / ((j.id === 'pluxee' ? S.settings.pluxee.amount : S.settings.allowance.amount) || 1));
+    const sub = j.goal ? `din ${lei(j.goal)}` : j.weekly ? `saptamana asta ${lei(wk)} / ${lei(j.weekly)}` : j.id === 'pluxee' ? 'de pe cardul Pluxee' : 'din alocatie';
     return `<button class="jar" data-jar="${j.id}">${jarSVG(j.color, pct, j.id)}<div class="name">${esc(j.name)}</div><div class="val">${lei(bal)}</div><div class="goal">${sub}</div></button>`;
   }).join('')}
       ${unallocated() > 0.5 ? `<button class="jar unalloc" data-jar="liber"><div class="grow"><div class="name">Liber, neimpartit</div><div class="val">${lei(unallocated())}</div><div class="goal">A intrat peste tintele saptamanii. Apasa ca sa-l muti intr-un borcan.</div></div></button>` : ''}
@@ -212,6 +222,7 @@ function renderHome() {
     <div class="list">${upcoming.length ? upcoming.map(sessionItem).join('') : '<div class="empty">Nicio sedinta planificata. Adauga una din Sedinte.</div>'}</div>
     <button class="fab" id="fab" aria-label="Adauga">${icon.plus}</button>`;
   $('#scope').onclick = e => { const b = e.target.closest('button'); if (b) { homeScope = b.dataset.s; render(); } };
+  const px = $('#plx'); if (px) px.onclick = () => pluxeeSheet();
   const a = $('#allow'); if (a) a.onclick = () => { S.incomes.push({ id: uid(), date: today(), amount: S.settings.allowance.amount, source: 'alocatie', alloc: { chirie: S.settings.allowance.amount } }); render(); toast('Alocatia a intrat in borcanul Chirie & facturi'); };
   view().querySelectorAll('[data-jar]').forEach(b => b.onclick = () => jarSheet(b.dataset.jar));
   bindSessionItems();
@@ -332,15 +343,15 @@ function incomeSheet() {
   openSheet(`<h3>Alt venit</h3>
     <input class="in bigamount" id="am" type="number" inputmode="decimal" placeholder="0">
     <label class="f">De la / pentru ce</label><input class="in" id="nt" placeholder="ex. cadou, sedinta cash">
-    <label class="f">Unde merge</label><div class="chips" id="dst"><button class="chip on" data-d="auto">Imparte in borcane</button><button class="chip" data-d="alocatie">Alocatie (chirie)</button></div>
+    <label class="f">Unde merge</label><div class="chips" id="dst"><button class="chip on" data-d="auto">Imparte in borcane</button><button class="chip" data-d="alocatie">Alocatie (chirie)</button><button class="chip" data-d="pluxee">Pluxee</button></div>
     <label class="f">Data</label><input class="in" type="date" id="dt" value="${today()}">
     <div class="actions"><button class="btn" id="ok">Adauga</button></div>`, s => {
     let dst = 'auto'; s.querySelector('#dst').onclick = e => { const b = e.target.closest('.chip'); if (!b) return; dst = b.dataset.d; s.querySelectorAll('#dst .chip').forEach(c => c.classList.toggle('on', c === b)); };
     setTimeout(() => s.querySelector('#am').focus(), 250);
     s.querySelector('#ok').onclick = () => {
       const amount = +s.querySelector('#am').value; if (!(amount > 0)) return; const date = s.querySelector('#dt').value;
-      const inc = { id: uid(), date, amount, note: s.querySelector('#nt').value, source: dst === 'alocatie' ? 'alocatie' : 'alt' };
-      inc.alloc = dst === 'alocatie' ? { chirie: amount } : allocate(amount, date);
+      const inc = { id: uid(), date, amount, note: s.querySelector('#nt').value, source: dst === 'auto' ? 'alt' : dst };
+      inc.alloc = dst === 'alocatie' ? { chirie: amount } : dst === 'pluxee' ? { pluxee: amount } : allocate(amount, date);
       S.incomes.push(inc); closeSheet(); render(); toast(`+${lei(amount)}`);
     };
   });
@@ -361,7 +372,7 @@ function expenseSheet(e) {
     let cat = e.cat, method = e.method;
     const mr = s.querySelector('#mr'), jar = s.querySelector('#jar');
     s.querySelector('#cat').onclick = ev => { const b = ev.target.closest('.chip'); if (!b) return; cat = b.dataset.c; s.querySelectorAll('#cat .chip').forEach(c => c.classList.toggle('on', c === b)); if (cat === 'distractie' && isNew) jar.value = 'mari'; if (cat === 'locuinta' && isNew) jar.value = 'chirie'; };
-    s.querySelector('#pm').onclick = ev => { const b = ev.target.closest('.chip'); if (!b) return; method = b.dataset.m; s.querySelectorAll('#pm .chip').forEach(c => c.classList.toggle('on', c === b)); if (method === 'pluxee') jar.value = ''; };
+    s.querySelector('#pm').onclick = ev => { const b = ev.target.closest('.chip'); if (!b) return; method = b.dataset.m; s.querySelectorAll('#pm .chip').forEach(c => c.classList.toggle('on', c === b)); if (method === 'pluxee') { jar.value = 'pluxee'; cat = 'supermarket'; s.querySelectorAll('#cat .chip').forEach(x => x.classList.toggle('on', x.dataset.c === cat)); } };
     mr.onchange = () => { if (!isNew) return; const c = categorize(mr.value); if (c) { cat = c; s.querySelectorAll('#cat .chip').forEach(x => x.classList.toggle('on', x.dataset.c === c)); } };
     if (isNew) setTimeout(() => s.querySelector('#am').focus(), 250);
     s.querySelector('#ok').onclick = () => {
@@ -463,7 +474,7 @@ function renderSettings() {
     <h2>Borcane</h2>
     <p class="note" style="margin:-4px 4px 10px">Banii din sedinte umplu borcanele in ordinea de mai jos, pana la tinta saptamanii. Ce ramane peste merge la "liber".</p>
     <div class="list">${S.jars.map((j, i) => `<div class="item"><div class="dot" style="background:${j.color}">${i + 1}</div>
-      <div class="grow"><div style="font-weight:600">${esc(j.name)}</div><div class="small muted">${j.kind === 'fixed' ? 'se umple din alocatie' : `${lei(j.weekly)} / saptamana${j.goal ? ` · pana la ${lei(j.goal)}` : ''}`}</div></div>
+      <div class="grow"><div style="font-weight:600">${esc(j.name)}</div><div class="small muted">${j.kind === 'fixed' ? (j.id === 'pluxee' ? 'se umple de pe cardul Pluxee' : 'se umple din alocatie') : `${lei(j.weekly)} / saptamana${j.goal ? ` · pana la ${lei(j.goal)}` : ''}`}</div></div>
       ${j.kind !== 'fixed' ? `<button class="iconbtn" data-up="${j.id}" aria-label="Mai sus" ${i === 0 ? 'disabled style="opacity:.3"' : ''}><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>` : ''}
       <button class="iconbtn" data-ej="${j.id}" aria-label="Editeaza"><svg viewBox="0 0 24 24"><path d="M5 19h4L19 9l-4-4L5 15z"/></svg></button></div>`).join('')}
       <button class="item" id="addjar" style="color:var(--primary);font-weight:600">+ Borcan nou</button></div>
@@ -474,13 +485,15 @@ function renderSettings() {
       <div><label class="f" style="margin-top:0">Vine in ziua</label><input class="in" id="alD" type="number" value="${S.settings.allowance.day}"></div></div>
       <p class="note">Merge direct in borcanul Chirie & facturi si nu se numara la "esti in grafic", care urmareste doar banii castigati de tine.</p></div>
 
+    <h2>Pluxee</h2>
+    <div class="card"><div class="two"><div><label class="f" style="margin-top:0">Suma pe luna</label><input class="in" id="pxA" type="number" value="${S.settings.pluxee.amount}"></div>
+      <div><label class="f" style="margin-top:0">Vine in ziua</label><input class="in" id="pxD" type="number" value="${S.settings.pluxee.day}"></div></div>
+      <p class="note">Merge in borcanul Pluxee. Platile cu Pluxee scad de acolo, nu din banii tai.</p></div>
+
     <h2>Apple Pay automat</h2>
-    <div class="card"><p class="note" style="margin-top:0">Pe iPhone, fiecare plata cu Apple Pay poate intra singura in aplicatie:</p>
-      <ol class="steps"><li>Deschide <b>Scurtaturi</b> → <b>Automatizare</b> → <b>+</b> → <b>Portofel (Wallet)</b>.</li>
-      <li>Alege cardul BT, bifeaza <b>Ruleaza imediat</b>, apoi <b>Urmatorul</b> → <b>Automatizare noua goala</b>.</li>
-      <li>Adauga actiunea <b>Deschide URL-uri</b> cu adresa de mai jos. In locul cuvintelor SUMA si COMERCIANT pune variabilele <b>Suma</b> si <b>Comerciant</b> din Shortcut Input.</li></ol>
-      <code id="apurl">${esc(url)}#add?amount=SUMA&amp;merchant=COMERCIANT</code>
-      <p class="note">Plata apare in aplicatie cu categoria pusa automat, scazuta din borcanul de cheltuieli. Apare si un buton ca s-o anulezi daca e gresita.</p></div>
+    <div class="card"><p class="note" style="margin-top:0">Fiecare plata cu Apple Pay (BT si Pluxee) se scrie intr-un fisier din iCloud. Il incarci aici cand vrei, iar platile noi intra fara dubluri.</p>
+      <input type="file" id="apf" accept=".txt,text/plain" style="display:none"><button class="btn" id="apb">Importa platile Apple Pay</button>
+      <p class="note">${S.apSeen.length ? `Ai importat pana acum ${S.apSeen.length} plati.` : 'Fisierul se numeste borcane-applepay.txt, in iCloud Drive → Shortcuts.'}</p></div>
 
     <h2>Import extras BT</h2>
     <div class="card"><p class="note" style="margin-top:0">O data pe luna, descarca extrasul PDF din BT Pay si incarca-l aici. Intra cheltuielile pe care nu le-a prins Apple Pay, iar dublurile sunt sarite.</p>
@@ -507,6 +520,10 @@ function renderSettings() {
   $('#imp').onclick = () => $('#impf').click();
   $('#impf').onchange = e => importBackup(e.target.files[0]);
   $('#reset').onclick = () => { if (confirm('Sigur stergi toate datele? Nu se pot recupera fara backup.')) { S = DEFAULT(); render(); } };
+  $('#pxA').onchange = e => { S.settings.pluxee.amount = +e.target.value || 0; save(); };
+  $('#pxD').onchange = e => { S.settings.pluxee.day = Math.min(28, Math.max(1, +e.target.value || 1)); save(); };
+  $('#apb').onclick = () => $('#apf').click();
+  $('#apf').onchange = e => importApplePay(e.target.files[0]);
   $('#pdfb').onclick = () => $('#pdf').click();
   $('#pdf').onchange = e => runImport([...e.target.files]);
 }
@@ -598,6 +615,51 @@ async function runImport(files) {
       };
     });
   } catch (e) { console.error(e); toast('N-am putut citi extrasul: ' + e.message); }
+}
+
+function pluxeeSheet() {
+  openSheet(`<h3>Bani pe Pluxee</h3>
+    <input class="in bigamount" id="am" type="number" inputmode="decimal" value="${S.settings.pluxee.amount}">
+    <p class="note" style="text-align:center">Pune suma exacta care a intrat luna asta.</p>
+    <div class="actions"><button class="btn" id="ok">Adauga in borcanul Pluxee</button></div>`, s => {
+    s.querySelector('#ok').onclick = () => {
+      const amount = +s.querySelector('#am').value; if (!(amount > 0)) return;
+      S.incomes.push({ id: uid(), date: today(), amount, source: 'pluxee', alloc: { pluxee: amount } });
+      closeSheet(); render(); toast(`+${lei(amount)} in Pluxee`);
+    };
+  });
+}
+/* fisierul scris de automatizarea din Scurtaturi: un rand pe plata, "data;suma;comerciant;card" */
+function parseAmount(v) {
+  let raw = String(v || '').replace(/[^\d,.\-]/g, '');
+  if (/,\d{1,2}$/.test(raw)) raw = raw.replace(/\./g, '').replace(',', '.'); else raw = raw.replace(/,/g, '');
+  return Math.abs(parseFloat(raw));
+}
+function parseApDate(v) {
+  const s = String(v || '').trim();
+  let m = s.match(/(\d{4})-(\d{1,2})-(\d{1,2})/); if (m) return `${m[1]}-${pad(m[2])}-${pad(m[3])}`;
+  m = s.match(/(\d{1,2})[./](\d{1,2})[./](\d{4})/); if (m) return `${m[3]}-${pad(m[2])}-${pad(m[1])}`;
+  return today();
+}
+async function importApplePay(file) {
+  if (!file) return;
+  const lines = (await file.text()).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const seen = new Set(S.apSeen); let added = 0, plx = 0, bad = 0;
+  for (const l of lines) {
+    if (seen.has(l)) continue;
+    const parts = l.split(';').map(x => x.trim());
+    if (parts.length < 3) { bad++; continue; }
+    const date = parseApDate(parts[0]), amount = parseAmount(parts[1]);
+    const card = parts.length > 3 ? parts[parts.length - 1] : '';
+    const merchant = parts.slice(2, parts.length > 3 ? -1 : undefined).join(';');
+    if (!(amount > 0)) { bad++; continue; }
+    const isPlx = /pluxee|edenred|sodexo|tichet/i.test(card);
+    S.expenses.push({ id: uid(), date, amount, merchant, cat: isPlx ? 'supermarket' : (categorize(merchant) || 'altele'),
+      method: isPlx ? 'pluxee' : 'card', jar: isPlx ? 'pluxee' : (date >= weekStart(today()) ? 'chelt' : null), source: 'applepay' });
+    seen.add(l); added++; if (isPlx) plx++;
+  }
+  S.apSeen = [...seen]; render();
+  toast(added ? `${added} plati noi${plx ? `, din care ${plx} cu Pluxee` : ''}` : 'Nicio plata noua' + (bad ? ` (${bad} randuri necitite)` : ''));
 }
 
 /* ---------------- Apple Pay: #add?amount=..&merchant=.. ---------------- */
