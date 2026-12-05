@@ -443,7 +443,7 @@ function studentSheet(s, then) {
     <div class="two"><div><label class="f">Pret / sedinta</label><input class="in" id="pr" type="number" inputmode="decimal" value="${s.price}"></div>
     <div><label class="f">Durata (min)</label><input class="in" id="mi" type="number" inputmode="numeric" value="${s.minutes || 60}"></div></div>
     <label class="f">Plateste de obicei</label><select class="in" id="me"><option value="card" ${s.method === 'card' ? 'selected' : ''}>pe card</option><option value="cash" ${s.method === 'cash' ? 'selected' : ''}>cash</option></select>
-    <label class="f">Nume in extras (optional)</label><input class="in" id="al" value="${esc((s.aliases || []).join(', '))}" placeholder="ex. TRUTA, VASILE TRUTA">
+    <label class="f">Nume in extras (optional)</label><input class="in" id="al" value="${esc((s.aliases || []).join(', '))}" placeholder="ex. POPESCU, ION POPESCU">
     <div class="actions"><button class="btn" id="ok">Salveaza</button>${isNew ? '' : '<button class="btn danger" id="del">Sterge elevul</button>'}</div>`, sh => {
     sh.querySelector('#ok').onclick = () => {
       const name = sh.querySelector('#nm').value.trim(); if (!name) return;
